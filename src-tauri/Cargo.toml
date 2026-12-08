@@ -1,0 +1,47 @@
+[package]
+name = "auto-drive-sg"
+version = "0.1.0"
+description = "Tải file gốc từ Google Drive thẳng về ổ cứng"
+edition = "2021"
+
+[lib]
+name = "auto_drive_sg_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+serde_json = "1"
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-log = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
+anyhow = "1"
+thiserror = "2"
+base64 = "0.22"
+rand = "0.8"
+sha2 = "0.10"
+md5 = "0.7"
+url = "2"
+chrono = { version = "0.4", features = ["serde"] }
+sysinfo = { version = "0.33", default-features = false, features = ["disk"] }
+log = "0.4"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_System_Power"] }

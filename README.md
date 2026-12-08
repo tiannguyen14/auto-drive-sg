@@ -1,0 +1,113 @@
+# Auto Drive SG
+
+App desktop (Mac + Windows) tải file **gốc** từ Google Drive thẳng về ổ cứng / USB: không bị Drive nén zip, không cắt thành nhiều tệp 2GB, không đi qua thư mục Downloads. Chỉ dùng nội bộ.
+
+## Cách hoạt động
+
+Tải trên giao diện web Drive sẽ bị nén zip. App gọi thẳng Google Drive API (`files.get?alt=media`) cho từng file, nên nhận đúng file gốc, rồi dựng lại cây thư mục y như trên Drive.
+
+- Mỗi file được ghi vào `<tên>.part`. Tải xong và md5 khớp với Drive thì mới đổi sang tên thật.
+- Tiến độ của từng đoạn lưu trong SQLite. Tắt app, mất mạng hay rút ổ giữa chừng thì lần sau vẫn tải tiếp từ chỗ dở.
+- Ổ APFS/HFS+: file lớn được chia thành nhiều đoạn, mỗi đoạn một kết nối. Ổ NTFS/exFAT/FAT32: mỗi file 1 kết nối (tránh bị hệ điều hành điền số 0), tốc độ lấy từ việc tải nhiều file cùng lúc.
+- Kiểm tra trước khi tải: ổ còn đủ chỗ không, có file nào trên 4GB định ghi vào ổ FAT32 không.
+
+## Ai dùng được
+
+Phải đăng nhập bằng tài khoản Google mới vào được app (mở app lên chỉ có màn hình đăng nhập). Với External/Testing, chỉ những email có trong danh sách **Test users** mới đăng nhập được, nên danh sách này cũng chính là danh sách người được dùng app.
+
+Sau khi đăng nhập, tải được mọi thứ tài khoản đó xem được: My Drive, Được chia sẻ, Shared drives, và cả link công khai của người khác.
+
+## Cài đặt Google OAuth (làm 1 lần, khoảng 5 phút)
+
+1. Vào https://console.cloud.google.com → tạo project mới (ví dụ `auto-drive-sg`).
+2. **APIs & Services → Library** → bật **Google Drive API**.
+3. **APIs & Services → OAuth consent screen**:
+   - User type: **External** (hoặc **Internal** nếu team dùng Google Workspace cùng domain; Internal thì không giới hạn user và không cần thêm test user).
+   - Điền tên app và email, lưu lại.
+   - Mục **Test users**: thêm email Google của từng người sẽ dùng app (tối đa 100).
+   - Để ở trạng thái **Testing**, không bấm Publish. Vì app chỉ dùng nội bộ nên không cần Google duyệt.
+4. **APIs & Services → Credentials → Create credentials → OAuth client ID**:
+   - Application type: **Desktop app**.
+   - Tạo xong bấm **Download JSON**.
+5. Mở app → ⚙ Cài đặt → **Nhập file client JSON** → chọn file vừa tải.
+6. Bấm **Đăng nhập Google**.
+
+> Ở chế độ Testing, Google bắt đăng nhập lại sau 7 ngày (refresh token hết hạn). Muốn bỏ hạn này thì dùng loại Internal (cần Google Workspace).
+>
+> File client JSON không phải bí mật tuyệt đối (Google coi client của app desktop là "public"), nhưng đừng đưa lên repo công khai. File đã được thêm vào `.gitignore`.
+
+**Đóng sẵn client vào bản build** (bản phát cho nhân viên nên làm vậy, cài xong là đăng nhập được): đặt file JSON tải từ Google Cloud vào thư mục gốc dự án với tên `google_client.json`, rồi build như bình thường. `src-tauri/build.rs` sẽ đọc file này. Trên CI thì dùng biến môi trường thay cho file:
+
+```bash
+GOOGLE_CLIENT_ID=xxx.apps.googleusercontent.com GOOGLE_CLIENT_SECRET=yyy npm run tauri build
+```
+
+Nếu máy người dùng có file client nhập qua Cài đặt thì file đó được ưu tiên hơn client đóng sẵn.
+
+## Chạy và build
+
+Cần Node 18+ và Rust (`rustup`). Trên Windows cần thêm Visual Studio Build Tools (C++) và WebView2 (Windows 10/11 đã có sẵn).
+
+```bash
+npm install
+```
+
+```bash
+npm run tauri dev
+```
+
+Build bản cài đặt (Mac ra `.app`/`.dmg`, Windows ra `.exe` NSIS). Mỗi hệ điều hành phải build trên chính máy đó:
+
+```bash
+npm run tauri build -- --bundles app,dmg
+```
+
+Bản Mac build trên máy Apple Silicon chỉ chạy trên Mac chip M. Muốn chạy cả Mac Intel thì build bản universal (`rustup target add x86_64-apple-darwin`, rồi thêm `--target universal-apple-darwin`).
+
+Log của app: Mac ở `~/Library/Logs/vn.spacegray.autodrive/autodrive.log`, Windows ở `%LOCALAPPDATA%\vn.spacegray.autodrive\logs\`. Người dùng lấy log bằng nút Cài đặt → Copy log.
+
+Chạy unit test phần Rust:
+
+```bash
+cd src-tauri && cargo test
+```
+
+## Cấu trúc
+
+```
+src-tauri/src/
+├── auth/          Đăng nhập OAuth loopback + PKCE, refresh token lưu trong Keychain / Credential Manager
+├── drive/
+│   ├── client.rs      Gọi Drive API: liệt kê, metadata, tải theo Range, phân loại lỗi, thử lại có backoff
+│   ├── link_parser.rs Tách id (và resourcekey) từ mọi dạng link Drive
+│   └── walker.rs      Duyệt đệ quy folder → danh sách file + đường dẫn; làm sạch tên file cho Windows
+├── transfer/
+│   ├── mod.rs         Hàng chờ: lấy file từ DB, chạy song song, pause/resume/cancel, báo tiến độ
+│   └── downloader.rs  Tải 1 file: chia đoạn, ghi .part, chạy tiếp, kiểm tra md5, đổi tên, giữ ngày sửa đổi
+├── disk/          Liệt kê ổ, duyệt thư mục, kiểm tra FAT32 / sparse / dung lượng
+├── db/            SQLite: accounts, settings, jobs, files, chunks
+├── settings.rs    Số file song song, số kết nối/file, md5, cách xử lý trùng tên
+├── system.rs      Giữ máy không ngủ khi đang tải (caffeinate / SetThreadExecutionState)
+└── commands.rs    Các lệnh frontend gọi
+src/
+├── App.svelte          Layout chính
+└── lib/
+    ├── LocalPanel      Chọn ổ / thư mục đích
+    ├── DrivePanel      My Drive / Được chia sẻ / Shared drives / dán link
+    ├── QueuePanel      Hàng chờ, tiến độ, tốc độ, ETA, lỗi từng file
+    └── SettingsDialog
+```
+
+Dữ liệu app: `~/Library/Application Support/vn.spacegray.autodrive/` (Mac), `%APPDATA%\vn.spacegray.autodrive\` (Windows).
+
+## Giới hạn hiện tại (MVP)
+
+- Google Docs/Sheets/Slides bị bỏ qua (không có file gốc, chỉ export được).
+- File share công khai bị "Download quota exceeded" thì phải chờ 24h. Giai đoạn 2 sẽ có nút copy về Drive mình rồi tải.
+- Hủy job sẽ để lại các file `.part` dở dang trong thư mục đích.
+- Chưa ký số (code signing): lần đầu mở trên Mac phải chuột phải → Open; trên Windows SmartScreen sẽ cảnh báo.
+
+## Lộ trình
+
+- **Giai đoạn 2**: copy Drive → Drive (server-side, vượt quota), tải lên resumable, chép thẻ nhớ → nhiều ổ có kiểm tra checksum.
+- **Giai đoạn 3**: tự động tải folder Drive khi có file mới, tự động đẩy folder trên máy lên Drive.

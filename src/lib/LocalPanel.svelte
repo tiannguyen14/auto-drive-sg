@@ -2,14 +2,15 @@
   import { api, fmtBytes, fmtDate, errText } from "./api.js";
   import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
-  /** @type {{ path: string|null, volume: any }} */
-  let { path = $bindable(null), volume = $bindable(null) } = $props();
+  /** @type {{ path: string|null, volume: any, selected?: any[] }} */
+  let { path = $bindable(null), volume = $bindable(null), selected = [] } = $props();
 
   let volumes = $state([]);
   let entries = $state([]);
   let error = $state("");
   let newName = $state("");
   let showNew = $state(false);
+  let notice = $state("");
 
   const sep = navigator.userAgent.includes("Windows") ? "\\" : "/";
 
@@ -23,9 +24,12 @@
     try {
       entries = await api.listDir(path);
       volume = await api.volumeFor(path);
+      notice = "";
     } catch (e) {
-      error = errText(e);
+      // Thư mục không còn (ổ đã rút, bị xóa): quay về danh sách ổ và báo lý do.
+      notice = `Không mở được "${path}" (ổ đã rút hoặc thư mục đã bị xóa). Chọn lại nơi lưu.`;
       entries = [];
+      path = null;
     }
   }
 
@@ -53,6 +57,13 @@
 
   const fat32 = $derived(volume && ["msdos", "vfat", "fat32", "fat"].includes(volume.file_system.toLowerCase()));
 
+  // Xem trước: mỗi mục chọn bên Drive sẽ nằm ở đâu trong thư mục lưu.
+  const existing = $derived(new Set(entries.map((e) => e.name.toLowerCase())));
+  const preview = $derived(
+    selected.map((s) => ({ name: s.name, is_folder: s.is_folder, exists: existing.has(s.name.toLowerCase()) }))
+  );
+  const PREVIEW_MAX = 4;
+
   function up() {
     if (crumbs.length <= 1) path = null;
     else path = crumbs[crumbs.length - 2].path;
@@ -78,22 +89,62 @@
 <section class="panel">
   <div class="panel-head">
     <h2>Máy tính</h2>
-    <span class="muted">Chọn nơi lưu file</span>
+    <span class="muted">Nơi lưu file</span>
+  </div>
+
+  <!-- Nơi lưu đang chọn: luôn hiện rõ ở đầu khung. -->
+  <div class="dest" class:empty-dest={!path}>
+    <div class="dest-head">
+      <span class="label">Lưu vào</span>
+      <span class="spacer"></span>
+      <button class="ghost small" onclick={pick}>Chọn thư mục…</button>
+    </div>
+    {#if path}
+      <div class="dest-vol">
+        <span>{volume?.removable ? "🔌" : "💽"}</span>
+        <b>{volume?.name ?? ""}</b>
+        {#if volume}<span class="muted">· {volume.file_system} · trống {fmtBytes(volume.available)}</span>{/if}
+      </div>
+      <div class="dest-path" title={path}>📁 {path}</div>
+      {#if fat32}<div class="warn small">Ổ FAT32: file trên 4GB sẽ không ghi được.</div>{/if}
+
+      {#if preview.length}
+        <div class="preview">
+          <div class="muted small">Sẽ tạo trong thư mục này:</div>
+          {#each preview.slice(0, PREVIEW_MAX) as it}
+            <div class="pv-row">
+              <span class="pv-name">{it.is_folder ? "📁" : "📄"} {it.name}{it.is_folder ? "/" : ""}</span>
+              {#if it.exists}
+                <span class="badge warn" title={it.is_folder ? "Đã có thư mục cùng tên: file mới được thêm vào trong đó" : "Đã có file cùng tên: xử lý theo Cài đặt → Khi file đã có"}>
+                  {it.is_folder ? "đã có, gộp vào" : "đã có file"}
+                </span>
+              {/if}
+            </div>
+          {/each}
+          {#if preview.length > PREVIEW_MAX}
+            <div class="muted small">… và {preview.length - PREVIEW_MAX} mục khác</div>
+          {/if}
+        </div>
+      {/if}
+    {:else}
+      {#if notice}<div class="warn small">{notice}</div>{/if}
+      <div class="muted small">Chưa chọn. Bấm vào một ổ bên dưới rồi mở tới thư mục muốn lưu, hoặc bấm <b>Chọn thư mục…</b></div>
+    {/if}
   </div>
 
   <div class="toolbar">
-    <button onclick={up} disabled={!path}>← Lên</button>
-    <button onclick={() => (path ? loadDir() : loadVolumes())}>↻</button>
-    <button onclick={() => (path = null)}>Chọn ổ</button>
-    <button onclick={pick}>Chọn thư mục…</button>
-    <button onclick={() => (showNew = !showNew)} disabled={!path}>+ Thư mục</button>
+    <button onclick={up} disabled={!path} title="Lên thư mục cha">← Lên</button>
+    <button onclick={() => (path = null)} disabled={!path}>Ổ đĩa</button>
+    <button onclick={() => (showNew = !showNew)} disabled={!path}>+ Thư mục mới</button>
+    <span class="spacer"></span>
+    <button class="ghost" onclick={() => (path ? loadDir() : loadVolumes())} title="Tải lại">↻</button>
   </div>
 
   {#if showNew}
     <div class="toolbar">
       <!-- svelte-ignore a11y_autofocus -->
-      <input autofocus style="flex:1" placeholder="Tên thư mục mới" bind:value={newName} onkeydown={(e) => e.key === "Enter" && makeDir()} />
-      <button class="primary" onclick={makeDir}>Tạo</button>
+      <input autofocus style="flex:1" placeholder="Tên thư mục mới (tạo trong thư mục đang lưu)" bind:value={newName} onkeydown={(e) => e.key === "Enter" && makeDir()} />
+      <button class="primary" onclick={makeDir}>Tạo và lưu vào đó</button>
     </div>
   {/if}
 
@@ -101,13 +152,14 @@
     <div class="crumbs">
       {#each crumbs as c, i}
         {#if i > 0}<span>›</span>{/if}
-        <button onclick={() => (path = c.path)}>{c.name}</button>
+        <button class:here={i === crumbs.length - 1} onclick={() => (path = c.path)}>{c.name}</button>
       {/each}
     </div>
   {/if}
 
   <div class="list">
     {#if !path}
+      <div class="hint muted">Chọn ổ để lưu</div>
       {#each volumes as v}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div class="row" style="grid-template-columns:28px 1fr 160px" onclick={() => (path = v.mount_point)}>
@@ -133,29 +185,52 @@
     {:else if entries.length === 0}
       <div class="empty">Thư mục trống. File tải về sẽ nằm ở đây.</div>
     {:else}
+      <div class="hint muted">Trong thư mục đang lưu · bấm vào thư mục con để lưu vào đó</div>
       {#each entries as e (e.path)}
+        {@const merge = e.is_dir && selected.some((s) => s.is_folder && s.name.toLowerCase() === e.name.toLowerCase())}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div
           class="row"
-          style="grid-template-columns:1fr 90px 120px;{e.is_dir ? '' : 'opacity:.55'}"
-          ondblclick={() => e.is_dir && (path = e.path)}
+          class:dir={e.is_dir}
+          class:file={!e.is_dir}
+          style="grid-template-columns:1fr 90px 120px 16px"
           onclick={() => e.is_dir && (path = e.path)}
         >
-          <span class="name">{e.is_dir ? "📁" : "📄"} {e.name}</span>
+          <span class="name">{e.is_dir ? "📁" : "📄"} {e.name} {#if merge}<span class="badge warn">sẽ gộp vào</span>{/if}</span>
           <span class="muted" style="text-align:right">{e.is_dir ? "" : fmtBytes(e.size)}</span>
           <span class="muted">{fmtDate(e.modified)}</span>
+          <span class="muted">{e.is_dir ? "›" : ""}</span>
         </div>
       {/each}
     {/if}
   </div>
 
   <div class="foot">
-    {#if volume}
-      <span>Trống {fmtBytes(volume.available)}</span>
-      <span>{volume.file_system}</span>
-      {#if fat32}<span class="warn">FAT32: file trên 4GB sẽ không ghi được</span>{/if}
+    {#if path}
+      <span>{entries.filter((e) => e.is_dir).length} thư mục · {entries.filter((e) => !e.is_dir).length} file</span>
     {:else}
       <span>{volumes.length} ổ</span>
     {/if}
   </div>
 </section>
+
+<style>
+  .dest { margin: 10px 12px 4px; padding: 10px 12px; border: 1px solid rgba(255, 138, 31, 0.55); background: rgba(255, 138, 31, 0.07); border-radius: var(--radius); display: flex; flex-direction: column; gap: 5px; }
+  .dest.empty-dest { border-style: dashed; border-color: var(--line); background: none; }
+  .dest-head { display: flex; align-items: center; gap: 8px; }
+  .label { font-size: 12px; color: var(--accent); font-weight: 600; }
+  .empty-dest .label { color: var(--muted); }
+  .spacer { flex: 1; }
+  .small { font-size: 12px; line-height: 1.45; }
+  button.small { padding: 3px 9px; font-size: 12px; }
+  .dest-vol { display: flex; gap: 6px; align-items: baseline; font-size: 13px; }
+  .dest-path { font-size: 13px; word-break: break-all; line-height: 1.45; user-select: text; }
+  .preview { margin-top: 4px; padding-top: 6px; border-top: 1px dashed rgba(255, 138, 31, 0.3); display: flex; flex-direction: column; gap: 3px; }
+  .pv-row { display: flex; gap: 8px; align-items: center; font-size: 12px; min-width: 0; padding-left: 14px; }
+  .pv-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .pv-row .badge { flex: none; }
+  .hint { font-size: 11px; padding: 6px 12px 2px; }
+  .row.dir { cursor: pointer; }
+  .row.file { opacity: 0.5; cursor: default; }
+  .crumbs button.here { color: var(--text); font-weight: 600; }
+</style>

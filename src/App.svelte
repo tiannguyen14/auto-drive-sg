@@ -12,7 +12,7 @@
   let accounts = $state([]);
   let email = $state(null);
   let selected = $state([]);
-  let localPath = $state(null);
+  let localPath = $state(localStorage.getItem("localPath"));
   let volume = $state(null);
   let showSettings = $state(false);
   let busy = $state(false);
@@ -41,6 +41,11 @@
 
   $effect(() => {
     if (email) localStorage.setItem("account", email);
+  });
+
+  // Nhớ nơi lưu lần trước.
+  $effect(() => {
+    if (localPath) localStorage.setItem("localPath", localPath);
   });
 
   async function login() {
@@ -129,7 +134,7 @@
     </div>
 
     <div class="panes">
-      <LocalPanel bind:path={localPath} bind:volume />
+      <LocalPanel bind:path={localPath} bind:volume {selected} />
 
       <div class="mid">
         <button class="go primary" disabled={!canStart} onclick={start} title="Tải file đã chọn về thư mục bên trái">

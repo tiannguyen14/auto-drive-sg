@@ -2,6 +2,7 @@
   import { api, errText } from "./api.js";
   import { open as openDialog } from "@tauri-apps/plugin-dialog";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
+  import { upd, checkUpdate } from "./updater.svelte.js";
 
   let { onclose, info, onchanged } = $props();
   let s = $state(null);
@@ -110,7 +111,11 @@
         {#if error}<div class="err">{error}</div>{/if}
       </div>
       <div class="foot" style="justify-content:flex-end">
-        <span class="muted" style="margin-right:auto">v{info?.version}</span>
+        <span class="muted">v{info?.version}</span>
+        <button class="ghost" onclick={() => checkUpdate(true)} disabled={upd.checking}>
+          {upd.checking ? "Đang kiểm tra…" : "Kiểm tra cập nhật"}
+        </button>
+        <span class="muted" style="margin-right:auto;font-size:12px">{upd.message}</span>
         <button onclick={onclose}>Đóng</button>
         <button class="primary" onclick={save}>{saved ? "Đã lưu" : "Lưu"}</button>
       </div>

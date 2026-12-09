@@ -72,6 +72,42 @@ Chạy unit test phần Rust:
 cd src-tauri && cargo test
 ```
 
+## Phát hành và tự cập nhật
+
+App tự kiểm tra bản mới lúc mở và mỗi 6 tiếng, đọc file `latest.json` ở repo công khai
+[auto-drive-sg-releases](https://github.com/tiannguyen14/auto-drive-sg-releases). Có bản mới thì app hiện thanh thông báo,
+người dùng bấm "Cập nhật và khởi động lại". Job đang tải dở sẽ tải tiếp sau khi app mở lại.
+Ngoài ra có nút Cài đặt → Kiểm tra cập nhật.
+
+Code nằm ở repo riêng tư. Repo `auto-drive-sg-releases` chỉ chứa file cài, không có code.
+
+**Phát hành bản mới** (cây thư mục phải sạch, đã commit hết):
+
+```bash
+npm run release -- 0.2.0 "Thêm nút chọn tất cả" "Sửa lỗi hàng chờ"
+```
+
+Script tăng số phiên bản, commit, tạo tag `v0.2.0` kèm ghi chú rồi đẩy lên. GitHub Actions build bản Mac universal
+(chip M + Intel) và Windows, ký bản cập nhật, đăng lên `auto-drive-sg-releases`. Xem tiến độ bằng `gh run watch`.
+
+**Khóa ký bản cập nhật** nằm ở `~/.tauri/auto-drive-sg.key` (khóa công khai đã ghi trong `tauri.conf.json`).
+Mất khóa này thì các app đã cài không nhận bản cập nhật nữa, phải gửi lại file cài cho từng người. Hãy sao lưu nó
+(ví dụ vào trình quản lý mật khẩu). Không commit file này.
+
+Build trên máy cũng cần khóa đó:
+
+```bash
+TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.tauri/auto-drive-sg.key)" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" npm run tauri build -- --bundles app,dmg
+```
+
+**Cài lần đầu cho nhân viên:** tải file ở trang Releases của `auto-drive-sg-releases`:
+Mac lấy file `.dmg`, Windows lấy file `-setup.exe`. App chưa ký với Apple/Microsoft nên lần đầu sẽ bị cảnh báo:
+- Mac: kéo app vào Applications, chuột phải vào app → Open → Open. Nếu báo "bị hỏng", chạy
+  `xattr -cr "/Applications/Auto Drive SG.app"` trong Terminal.
+- Windows: SmartScreen hiện "Windows protected your PC" → More info → Run anyway.
+
+Các lần cập nhật sau không bị cảnh báo này.
+
 ## Cấu trúc
 
 ```

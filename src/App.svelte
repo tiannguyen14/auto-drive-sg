@@ -5,6 +5,8 @@
   import LocalPanel from "./lib/LocalPanel.svelte";
   import QueuePanel from "./lib/QueuePanel.svelte";
   import SettingsDialog from "./lib/SettingsDialog.svelte";
+  import UpdateBanner from "./lib/UpdateBanner.svelte";
+  import { startUpdateChecks } from "./lib/updater.svelte.js";
 
   let info = $state(null);
   let accounts = $state([]);
@@ -32,7 +34,10 @@
     email = accounts.find((a) => a.email === saved)?.email ?? accounts[0]?.email ?? null;
   }
 
-  onMount(loadInfo);
+  onMount(() => {
+    loadInfo();
+    return startUpdateChecks();
+  });
 
   $effect(() => {
     if (email) localStorage.setItem("account", email);
@@ -79,6 +84,7 @@
 {:else if accounts.length === 0}
   <!-- Chưa đăng nhập: chỉ có màn hình đăng nhập, không vào được app. -->
   <div class="gate">
+    <div class="gate-upd"><UpdateBanner /></div>
     <div class="gate-card panel">
       <div class="brand">AUTO DRIVE <b>SG</b></div>
       <p>Tải file gốc từ Google Drive thẳng về ổ cứng, không bị nén zip.</p>
@@ -104,6 +110,7 @@
   </div>
 {:else}
   <main>
+    <div class="top">
     <header>
       <div class="brand">AUTO DRIVE <b>SG</b></div>
       <div class="spacer"></div>
@@ -118,6 +125,8 @@
       {/if}
       <button class="ghost" onclick={() => (showSettings = true)} title="Cài đặt">⚙</button>
     </header>
+    <UpdateBanner />
+    </div>
 
     <div class="panes">
       <LocalPanel bind:path={localPath} bind:volume />
@@ -157,6 +166,8 @@
 
 <style>
   main { height: 100%; display: grid; grid-template-rows: auto 1fr auto minmax(180px, 32%); gap: 10px; padding: 12px; }
+  .top { display: flex; flex-direction: column; gap: 8px; }
+  .gate-upd { position: fixed; top: 12px; left: 12px; right: 12px; }
   header { display: flex; align-items: center; gap: 8px; }
   .brand { letter-spacing: 0.25em; font-size: 13px; padding: 6px 12px; border: 1px solid rgba(255, 138, 31, 0.5); border-radius: 8px; color: var(--accent); }
   .brand b { color: var(--text); }

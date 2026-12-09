@@ -1,17 +1,19 @@
 # Phát hành: đẩy tag vX.Y.Z (dùng `npm run release`) thì GitHub build bản Mac (universal: chip M + Intel)
-# và Windows, ký bản cập nhật, rồi đăng lên repo công khai auto-drive-sg-releases kèm latest.json.
+# và Windows, ký bản cập nhật, rồi đăng lên trang Releases của repo này kèm latest.json.
 # App đã cài đọc latest.json đó để biết có bản mới.
 #
 # Secrets cần có trong repo này (Settings → Secrets and variables → Actions):
 #   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET   OAuth client đóng sẵn vào app
 #   TAURI_SIGNING_PRIVATE_KEY                nội dung ~/.tauri/auto-drive-sg.key
-#   RELEASES_TOKEN                           token GitHub có quyền ghi Contents trên repo auto-drive-sg-releases
 
 name: Phát hành
 
 on:
   push:
     tags: ["v*"]
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -55,17 +57,13 @@ jobs:
 
       - uses: tauri-apps/tauri-action@v0
         env:
-          GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
-          owner: tiannguyen14
-          repo: auto-drive-sg-releases
           tagName: ${{ github.ref_name }}
-          # Tag tạo ở repo phát hành, gắn vào nhánh main của repo đó (commit của repo code không tồn tại bên kia).
-          releaseCommitish: main
           releaseName: Auto Drive SG ${{ github.ref_name }}
           releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false

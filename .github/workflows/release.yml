@@ -69,3 +69,19 @@ jobs:
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
+
+  # Chèn hướng dẫn chọn file lên đầu ghi chú trên trang Releases.
+  # Làm sau khi build xong, để latest.json (ghi chú hiện trong app) chỉ chứa phần "có gì mới".
+  download-guide:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Thêm dòng "Tải file nào?"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          body="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json body -q .body)"
+          guide='**Tải file nào?** Mac (chip M và Intel): file `.dmg` · Windows: file `-setup.exe` · Các file khác app dùng để tự cập nhật, không cần tải.'
+          printf '%s\n\n---\n\n%s\n' "$guide" "$body" > notes.md
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes-file notes.md

@@ -1,6 +1,6 @@
 [package]
 name = "auto-drive-sg"
-version = "0.1.1"
+version = "0.1.2"
 description = "Tải file gốc từ Google Drive thẳng về ổ cứng"
 edition = "2021"
 

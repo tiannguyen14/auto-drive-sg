@@ -64,6 +64,8 @@ jobs:
           owner: tiannguyen14
           repo: auto-drive-sg-releases
           tagName: ${{ github.ref_name }}
+          # Tag tạo ở repo phát hành, gắn vào nhánh main của repo đó (commit của repo code không tồn tại bên kia).
+          releaseCommitish: main
           releaseName: Auto Drive SG ${{ github.ref_name }}
           releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false

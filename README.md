@@ -9,7 +9,9 @@ Vào [Releases](../../releases/latest) và tải:
   Nếu báo app "bị hỏng", mở Terminal và chạy: `xattr -cr "/Applications/Auto Drive SG.app"`
 - **Windows**: file `-setup.exe`. Nếu hiện "Windows protected your PC" thì bấm **More info → Run anyway**.
 
-App tự báo khi có bản mới, bấm **Cập nhật và khởi động lại** là xong. Chỉ tài khoản Google được cấp quyền mới đăng nhập được.
+Lần đầu đăng nhập, Google hiện màn hình **"Google chưa xác minh ứng dụng này"**: bấm **Nâng cao → Đi tới Auto Drive SG (không an toàn)**, rồi ở màn hình xin quyền nhớ **tick ô Google Drive**. App chỉ đọc và tải file trên Drive của chính bạn.
+
+App tự báo khi có bản mới, bấm **Cập nhật và khởi động lại** là xong.
 
 ## Cách hoạt động
 
@@ -22,7 +24,9 @@ Tải trên giao diện web Drive sẽ bị nén zip. App gọi thẳng Google D
 
 ## Ai dùng được
 
-Phải đăng nhập bằng tài khoản Google mới vào được app (mở app lên chỉ có màn hình đăng nhập). Với External/Testing, chỉ những email có trong danh sách **Test users** mới đăng nhập được, nên danh sách này cũng chính là danh sách người được dùng app.
+Phải đăng nhập bằng tài khoản Google mới vào được app (mở app lên chỉ có màn hình đăng nhập). OAuth app để ở **In production, chưa xác minh** (chốt 2026-12-09): Gmail nào cũng đăng nhập được, không cần thêm Test users, không bị hết phiên sau 7 ngày. Đổi lại:
+- Người dùng thấy màn hình "Google chưa xác minh ứng dụng này" và phải bấm Nâng cao → Đi tới.
+- Tối đa **100 người dùng tính cả đời app** (Google giới hạn app chưa xác minh dùng quyền Drive). Muốn hơn thì phải xin xác minh kèm đánh giá bảo mật CASA hằng năm.
 
 Sau khi đăng nhập, tải được mọi thứ tài khoản đó xem được: My Drive, Được chia sẻ, Shared drives, và cả link công khai của người khác.
 
@@ -33,15 +37,14 @@ Sau khi đăng nhập, tải được mọi thứ tài khoản đó xem được
 3. **APIs & Services → OAuth consent screen**:
    - User type: **External** (hoặc **Internal** nếu team dùng Google Workspace cùng domain; Internal thì không giới hạn user và không cần thêm test user).
    - Điền tên app và email, lưu lại.
-   - Mục **Test users**: thêm email Google của từng người sẽ dùng app (tối đa 100).
-   - Để ở trạng thái **Testing**, không bấm Publish. Vì app chỉ dùng nội bộ nên không cần Google duyệt.
+   - Bấm **Publish app** để chuyển sang In production, bỏ qua bước xin xác minh. (Nếu muốn giới hạn người dùng thì để Testing và thêm email vào **Test users**.)
 4. **APIs & Services → Credentials → Create credentials → OAuth client ID**:
    - Application type: **Desktop app**.
    - Tạo xong bấm **Download JSON**.
 5. Mở app → ⚙ Cài đặt → **Nhập file client JSON** → chọn file vừa tải.
 6. Bấm **Đăng nhập Google**.
 
-> Ở chế độ Testing, Google bắt đăng nhập lại sau 7 ngày (refresh token hết hạn). Muốn bỏ hạn này thì dùng loại Internal (cần Google Workspace).
+> Nếu để Testing, Google bắt đăng nhập lại sau 7 ngày (refresh token hết hạn). In production thì không bị.
 >
 > File client JSON không phải bí mật tuyệt đối (Google coi client của app desktop là "public"), nhưng đừng đưa lên repo công khai. File đã được thêm vào `.gitignore`.
 

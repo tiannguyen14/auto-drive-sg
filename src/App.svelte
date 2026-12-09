@@ -96,7 +96,7 @@
           <button class="ghost" onclick={() => api.cancelLogin()}>Hủy</button>
         {/if}
         <span class="muted small">
-          Trình duyệt sẽ mở trang đăng nhập Google. Nhớ tick ô cho phép truy cập Google Drive, xong thì quay lại app.
+          Trình duyệt sẽ mở trang đăng nhập Google. Nếu thấy "Google chưa xác minh ứng dụng này", bấm <b>Nâng cao → Đi tới Auto Drive SG</b>. Nhớ tick ô cho phép truy cập Google Drive, xong thì quay lại app.
         </span>
       {:else}
         <div class="setup">

@@ -159,6 +159,56 @@ pub fn create_download_job(
     s.transfers.create_job(email, ids, title, dest)
 }
 
+/// Tải lên Drive: `paths` là file/thư mục trên máy, `dest` là id folder trên Drive.
+#[tauri::command]
+pub async fn create_upload_job(
+    s: State<'_, AppState>,
+    email: String,
+    paths: Vec<String>,
+    title: String,
+    dest: String,
+    dest_label: String,
+) -> AppResult<i64> {
+    if paths.is_empty() {
+        return msg("Chưa chọn file nào trên máy");
+    }
+    let shared = s.transfers.check_drive_dest(&email, &dest).await?;
+    s.transfers.create_drive_job("upload", email, paths, title, dest, dest_label, shared)
+}
+
+/// Sao chép file/folder trên Drive (kể cả của người khác) vào folder của mình, chạy trên máy chủ Google.
+#[tauri::command]
+pub async fn create_copy_job(
+    s: State<'_, AppState>,
+    email: String,
+    ids: Vec<String>,
+    title: String,
+    dest: String,
+    dest_label: String,
+) -> AppResult<i64> {
+    if ids.is_empty() {
+        return msg("Chưa chọn mục nào trên Drive");
+    }
+    let shared = s.transfers.check_drive_dest(&email, &dest).await?;
+    s.transfers.create_drive_job("copy", email, ids, title, dest, dest_label, shared)
+}
+
+/// Tạo thư mục mới trên Drive (dùng khi chọn nơi đến).
+#[tauri::command]
+pub async fn drive_create_folder(
+    s: State<'_, AppState>,
+    email: String,
+    parent: String,
+    name: String,
+) -> AppResult<DriveEntry> {
+    let name = name.trim();
+    if name.is_empty() {
+        return msg("Tên thư mục trống");
+    }
+    let f = s.drive.create_folder(&email, &parent, name).await?;
+    Ok(DriveEntry::from(&f))
+}
+
 #[tauri::command]
 pub fn list_jobs(s: State<'_, AppState>) -> AppResult<Vec<JobRow>> {
     Ok(s.db.jobs()?)

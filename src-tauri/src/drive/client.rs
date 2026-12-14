@@ -7,9 +7,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const API: &str = "https://www.googleapis.com/drive/v3";
+pub(crate) const API: &str = "https://www.googleapis.com/drive/v3";
 pub const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
-const FILE_FIELDS: &str =
+pub(crate) const FILE_FIELDS: &str =
     "id,name,mimeType,size,md5Checksum,modifiedTime,resourceKey,shortcutDetails(targetId,targetMimeType,targetResourceKey)";
 
 #[derive(Debug, Clone, Deserialize)]
@@ -144,6 +144,16 @@ pub async fn classify(resp: reqwest::Response) -> DriveErr {
         (403, "downloadQuotaExceeded") => DriveErr::Fatal(
             "File đã vượt hạn mức tải trong 24h của Google. Copy file về Drive của bạn rồi tải, hoặc chờ 24h.".into(),
         ),
+        (403, "cannotCopyFile") => DriveErr::Fatal("Chủ file không cho người khác sao chép file này.".into()),
+        (403, "storageQuotaExceeded") => {
+            DriveErr::Fatal("Drive nơi đến đã hết dung lượng.".into())
+        }
+        (403, "teamDriveFileLimitExceeded" | "numChildrenInNonRootLimitExceeded") => {
+            DriveErr::Fatal("Thư mục đích đã đạt giới hạn số file của Google.".into())
+        }
+        (403, "dailyLimitExceeded" | "uploadLimitExceeded") => DriveErr::Fatal(
+            "Đã chạm hạn mức tải lên/sao chép 750GB mỗi ngày của Google. Bấm Thử lại sau 24h.".into(),
+        ),
         (403, "cannotDownloadFile") => {
             DriveErr::Fatal("Chủ file đã tắt quyền tải xuống cho người xem.".into())
         }
@@ -196,12 +206,12 @@ impl Drive {
     }
 
     /// Header X-Goog-Drive-Resource-Keys cho link chia sẻ kiểu cũ.
-    fn rk_header(&self, id: &str) -> Option<String> {
+    pub(crate) fn rk_header(&self, id: &str) -> Option<String> {
         self.resource_keys.lock().unwrap().get(id).map(|k| format!("{id}/{k}"))
     }
 
     /// Gắn access token của tài khoản (tự làm mới khi sắp hết hạn).
-    async fn authorize(&self, email: &str, req: reqwest::RequestBuilder) -> AppResult<reqwest::RequestBuilder> {
+    pub(crate) async fn authorize(&self, email: &str, req: reqwest::RequestBuilder) -> AppResult<reqwest::RequestBuilder> {
         Ok(req.bearer_auth(self.auth.access_token(email).await?))
     }
 

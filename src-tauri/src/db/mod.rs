@@ -50,6 +50,14 @@ CREATE TABLE IF NOT EXISTS files (
 CREATE INDEX IF NOT EXISTS idx_files_job ON files(job_id);
 CREATE INDEX IF NOT EXISTS idx_files_status ON files(status);
 
+-- Thư mục đã tạo trên Drive cho job tải lên / sao chép (để chạy tiếp không tạo trùng).
+CREATE TABLE IF NOT EXISTS folders (
+    job_id    INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    rel_dir   TEXT NOT NULL,
+    drive_id  TEXT NOT NULL,
+    PRIMARY KEY (job_id, rel_dir)
+);
+
 CREATE TABLE IF NOT EXISTS chunks (
     file_id   INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
     idx       INTEGER NOT NULL,
@@ -67,12 +75,26 @@ pub struct Account {
     pub picture: Option<String>,
 }
 
+/// Cột thêm sau bản đầu: (bảng, cột, định nghĩa).
+const MIGRATIONS: &[(&str, &str, &str)] = &[
+    // download | upload | copy
+    ("jobs", "kind", "TEXT NOT NULL DEFAULT 'download'"),
+    // Tên hiển thị của nơi đến trên Drive (dest_root lúc đó là id folder).
+    ("jobs", "dest_label", "TEXT"),
+    // Đường dẫn file trên máy (job tải lên).
+    ("files", "src", "TEXT"),
+    // Phiên tải lên resumable của Google, để chạy tiếp khi đứt.
+    ("files", "upload_url", "TEXT"),
+];
+
 #[derive(Debug, Clone, Serialize)]
 pub struct JobRow {
     pub id: i64,
+    pub kind: String,
     pub account: String,
     pub title: String,
     pub dest_root: String,
+    pub dest_label: Option<String>,
     pub status: String,
     pub error: Option<String>,
     pub created_at: String,
@@ -81,6 +103,23 @@ pub struct JobRow {
     pub failed_files: i64,
     pub total_bytes: i64,
     pub done_bytes: i64,
+    /// Tiến độ theo từng mục gốc đã chọn (folder/file cấp cao nhất).
+    pub sources: Vec<SourceRow>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceRow {
+    pub name: String,
+    pub total_files: i64,
+    pub done_files: i64,
+    pub failed_files: i64,
+    pub total_bytes: i64,
+    pub done_bytes: i64,
+}
+
+/// Mục gốc của một file = đoạn đầu của rel_path.
+pub fn source_of(rel_path: &str) -> &str {
+    rel_path.split('/').next().unwrap_or(rel_path)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -96,6 +135,16 @@ pub struct FileRow {
     pub status: String,
     pub bytes_done: i64,
     pub error: Option<String>,
+    pub src: Option<String>,
+    #[serde(skip)]
+    pub upload_url: Option<String>,
+}
+
+/// Thông tin job cần để chạy một file.
+pub struct JobInfo {
+    pub kind: String,
+    pub account: String,
+    pub dest_root: String,
 }
 
 #[derive(Debug, Clone)]
@@ -108,7 +157,10 @@ pub struct ChunkRow {
 
 /// File mới để chèn vào job.
 pub struct NewFile {
+    /// Id file nguồn trên Drive (tải về, sao chép). Rỗng với tải lên.
     pub drive_id: String,
+    /// Đường dẫn trên máy (tải lên).
+    pub src: Option<String>,
     pub name: String,
     pub rel_path: String,
     pub size: i64,
@@ -129,16 +181,26 @@ fn file_from_row(r: &rusqlite::Row) -> rusqlite::Result<FileRow> {
         status: r.get(8)?,
         bytes_done: r.get(9)?,
         error: r.get(10)?,
+        src: r.get(11)?,
+        upload_url: r.get(12)?,
     })
 }
 
 const FILE_COLS: &str =
-    "id, job_id, drive_id, name, rel_path, size, md5, modified_time, status, bytes_done, error";
+    "id, job_id, drive_id, name, rel_path, size, md5, modified_time, status, bytes_done, error, src, upload_url";
 
 impl Db {
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
         let conn = Connection::open(path)?;
         conn.execute_batch(SCHEMA)?;
+        for (table, col, def) in MIGRATIONS {
+            let has: bool = conn
+                .prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name=?1"))?
+                .exists([col])?;
+            if !has {
+                conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {def}"))?;
+            }
+        }
         // App bị tắt ngang: những file đang tải/kiểm tra quay lại hàng chờ.
         conn.execute(
             "UPDATE files SET status='queued' WHERE status IN ('downloading','verifying')",
@@ -194,11 +256,18 @@ impl Db {
     }
 
     // ---------- jobs ----------
-    pub fn create_job(&self, account: &str, title: &str, dest_root: &str) -> rusqlite::Result<i64> {
+    pub fn create_job(
+        &self,
+        kind: &str,
+        account: &str,
+        title: &str,
+        dest_root: &str,
+        dest_label: Option<&str>,
+    ) -> rusqlite::Result<i64> {
         let c = self.c();
         c.execute(
-            "INSERT INTO jobs(account,title,dest_root,status) VALUES (?1,?2,?3,'scanning')",
-            params![account, title, dest_root],
+            "INSERT INTO jobs(kind,account,title,dest_root,dest_label,status) VALUES (?1,?2,?3,?4,?5,'scanning')",
+            params![kind, account, title, dest_root, dest_label],
         )?;
         Ok(c.last_insert_rowid())
     }
@@ -216,12 +285,12 @@ impl Db {
         let tx = c.transaction()?;
         {
             let mut st = tx.prepare(
-                "INSERT INTO files(job_id,drive_id,name,rel_path,size,md5,modified_time,status)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,'queued')",
+                "INSERT INTO files(job_id,drive_id,name,rel_path,size,md5,modified_time,status,src)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,'queued',?8)",
             )?;
             for f in files {
                 st.execute(params![
-                    job_id, f.drive_id, f.name, f.rel_path, f.size, f.md5, f.modified_time
+                    job_id, f.drive_id, f.name, f.rel_path, f.size, f.md5, f.modified_time, f.src
                 ])?;
             }
         }
@@ -231,7 +300,7 @@ impl Db {
     pub fn jobs(&self) -> rusqlite::Result<Vec<JobRow>> {
         let c = self.c();
         let mut st = c.prepare(
-            "SELECT j.id, j.account, j.title, j.dest_root, j.status, j.error, j.created_at,
+            "SELECT j.id, j.account, j.title, j.dest_root, j.status, j.error, j.created_at, j.kind, j.dest_label,
                     COUNT(f.id),
                     COALESCE(SUM(f.status IN ('done','skipped')),0),
                     COALESCE(SUM(f.status = 'failed'),0),
@@ -253,23 +322,90 @@ impl Db {
                     status: r.get(4)?,
                     error: r.get(5)?,
                     created_at: r.get(6)?,
-                    total_files: r.get(7)?,
-                    done_files: r.get(8)?,
-                    failed_files: r.get(9)?,
-                    total_bytes: r.get(10)?,
-                    done_bytes: r.get(11)?,
+                    kind: r.get(7)?,
+                    dest_label: r.get(8)?,
+                    total_files: r.get(9)?,
+                    done_files: r.get(10)?,
+                    failed_files: r.get(11)?,
+                    total_bytes: r.get(12)?,
+                    done_bytes: r.get(13)?,
+                    sources: Vec::new(),
                 })
             })?
-            .collect();
-        rows
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(st);
+
+        // Gom theo mục gốc. Cùng cách tính done_bytes như trên.
+        let mut st = c.prepare(
+            "SELECT job_id,
+                    CASE WHEN instr(rel_path,'/')>0 THEN substr(rel_path,1,instr(rel_path,'/')-1) ELSE rel_path END AS src,
+                    COUNT(*),
+                    COALESCE(SUM(status IN ('done','skipped')),0),
+                    COALESCE(SUM(status = 'failed'),0),
+                    COALESCE(SUM(size),0),
+                    COALESCE(SUM(CASE WHEN status IN ('done','skipped') THEN size
+                                      WHEN status IN ('downloading','verifying') THEN 0
+                                      ELSE bytes_done END),0)
+             FROM files WHERE job_id IN (SELECT id FROM jobs ORDER BY id DESC LIMIT 200)
+             GROUP BY job_id, src ORDER BY job_id, MIN(id)",
+        )?;
+        let mut by_job: std::collections::HashMap<i64, Vec<SourceRow>> = Default::default();
+        let srcs = st.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                SourceRow {
+                    name: r.get(1)?,
+                    total_files: r.get(2)?,
+                    done_files: r.get(3)?,
+                    failed_files: r.get(4)?,
+                    total_bytes: r.get(5)?,
+                    done_bytes: r.get(6)?,
+                },
+            ))
+        })?;
+        for s in srcs {
+            let (job, row) = s?;
+            by_job.entry(job).or_default().push(row);
+        }
+        Ok(rows
+            .into_iter()
+            .map(|mut j| {
+                j.sources = by_job.remove(&j.id).unwrap_or_default();
+                j
+            })
+            .collect())
     }
 
-    pub fn job_account_dest(&self, job_id: i64) -> rusqlite::Result<(String, String)> {
+    pub fn job_info(&self, job_id: i64) -> rusqlite::Result<JobInfo> {
         self.c().query_row(
-            "SELECT account, dest_root FROM jobs WHERE id=?1",
+            "SELECT kind, account, dest_root FROM jobs WHERE id=?1",
             [job_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok(JobInfo { kind: r.get(0)?, account: r.get(1)?, dest_root: r.get(2)? }),
         )
+    }
+
+    pub fn set_upload_url(&self, file_id: i64, url: Option<&str>) -> rusqlite::Result<()> {
+        self.c().execute("UPDATE files SET upload_url=?2 WHERE id=?1", params![file_id, url])?;
+        Ok(())
+    }
+
+    // ---------- thư mục đã tạo trên Drive ----------
+    pub fn folder_id(&self, job_id: i64, rel_dir: &str) -> rusqlite::Result<Option<String>> {
+        self.c()
+            .query_row(
+                "SELECT drive_id FROM folders WHERE job_id=?1 AND rel_dir=?2",
+                params![job_id, rel_dir],
+                |r| r.get(0),
+            )
+            .optional()
+    }
+
+    pub fn save_folder_id(&self, job_id: i64, rel_dir: &str, drive_id: &str) -> rusqlite::Result<()> {
+        self.c().execute(
+            "INSERT OR REPLACE INTO folders(job_id,rel_dir,drive_id) VALUES (?1,?2,?3)",
+            params![job_id, rel_dir, drive_id],
+        )?;
+        Ok(())
     }
 
     pub fn job_files(&self, job_id: i64) -> rusqlite::Result<Vec<FileRow>> {

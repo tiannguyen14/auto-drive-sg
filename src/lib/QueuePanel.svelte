@@ -1,11 +1,24 @@
 <script>
   import { onMount } from "svelte";
   import { api, on, fmtBytes, fmtSpeed, fmtEta, errText } from "./api.js";
-  import { revealItemInDir } from "@tauri-apps/plugin-opener";
+  import { revealItemInDir, openUrl } from "@tauri-apps/plugin-opener";
+
+  // Nhãn theo loại job.
+  const KIND = {
+    download: { icon: "↓", verb: "Đang tải về", scan: "Đang quét Drive", run: "Đang tải" },
+    upload: { icon: "↑", verb: "Đang tải lên", scan: "Đang quét thư mục", run: "Đang tải lên" },
+    copy: { icon: "⧉", verb: "Đang sao chép", scan: "Đang quét Drive", run: "Đang sao chép" },
+  };
+  const kindOf = (job) => KIND[job.kind] ?? KIND.download;
+  const isDriveDest = (job) => job.kind === "upload" || job.kind === "copy";
+  const driveUrl = (id) => (id === "root" ? "https://drive.google.com/drive/my-drive" : `https://drive.google.com/drive/folders/${id}`);
 
   let jobs = $state([]);
   let progress = $state({}); // file_id -> FileProgress
   let totalSpeed = $state(0);
+  let jobSpeed = $state({}); // job_id -> tốc độ đã làm mượt (cửa sổ 5s)
+  let showAllSources = $state({}); // job_id -> true khi mở hết danh sách nguồn
+  const SOURCES_MAX = 6;
   let scan = $state({}); // job_id -> {files, folders}
   let expanded = $state(null);
   let files = $state([]);
@@ -46,6 +59,7 @@
       on("transfer-progress", (p) => {
         progress = Object.fromEntries(p.files.map((f) => [f.file_id, f]));
         totalSpeed = p.total_speed;
+        jobSpeed = Object.fromEntries(p.jobs.map((j) => [j.job_id, j.speed]));
       }),
       on("scan-progress", (s) => (scan = { ...scan, [s.job_id]: s })),
     ];
@@ -55,14 +69,18 @@
   // Byte đã xong của job = số trong DB (không gồm file đang tải) + số trực tiếp của file đang tải.
   function liveDone(job) {
     let extra = 0;
-    let speed = 0;
-    for (const p of Object.values(progress)) {
-      if (p.job_id !== job.id) continue;
-      speed += p.speed;
-      extra += p.received;
-    }
-    return { done: Math.min(job.total_bytes, job.done_bytes + extra), speed };
+    for (const p of Object.values(progress)) if (p.job_id === job.id) extra += p.received;
+    return { done: Math.min(job.total_bytes, job.done_bytes + extra), speed: jobSpeed[job.id] ?? 0 };
   }
+
+  function liveSource(job, src) {
+    let extra = 0;
+    for (const p of Object.values(progress)) if (p.job_id === job.id && p.source === src.name) extra += p.received;
+    const done = Math.min(src.total_bytes, src.done_bytes + extra);
+    const pct = src.total_bytes ? (done / src.total_bytes) * 100 : src.done_files === src.total_files ? 100 : 0;
+    return { done, pct };
+  }
+
 
   async function act(fn, id) {
     error = "";
@@ -98,12 +116,13 @@
     {#each jobs as job (job.id)}
       {@const live = liveDone(job)}
       {@const pct = job.total_bytes ? (live.done / job.total_bytes) * 100 : job.status === "done" ? 100 : 0}
-      {@const st = STATUS[job.status] ?? [job.status, ""]}
+      {@const st = job.status === "active" ? [kindOf(job).verb, "accent"] : job.status === "scanning" ? [kindOf(job).scan, "accent"] : STATUS[job.status] ?? [job.status, ""]}
       <div class="job">
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div class="job-main" onclick={() => toggle(job)}>
           <div class="job-title">
             <span class="caret">{expanded === job.id ? "▾" : "▸"}</span>
+            <span class="kind" title={job.kind === "upload" ? "Tải lên Drive" : job.kind === "copy" ? "Sao chép trên Drive" : "Tải về máy"}>{kindOf(job).icon}</span>
             <span class="name" title={job.title}>{job.title}</span>
             <span class="badge {st[1]}">{st[0]}</span>
           </div>
@@ -119,16 +138,41 @@
             {:else}
               <span class="stat"><b>{job.done_files}</b><i>/{job.total_files} file</i></span>
               <span class="stat"><b>{fmtBytes(live.done)}</b><i>/ {fmtBytes(job.total_bytes)}</i></span>
-              {#if live.speed}
-                <span class="stat speed"><b>{fmtSpeed(live.speed)}</b></span>
-                <span class="stat"><i>còn</i> <b>{fmtEta(job.total_bytes - live.done, live.speed)}</b></span>
+              {#if job.status === "active"}
+                <!-- Luôn giữ chỗ khi đang chạy để số không nhảy ra vào. -->
+                <span class="stat speed"><b>{live.speed ? fmtSpeed(live.speed) : "—"}</b></span>
+                <span class="stat eta"><i>còn</i> <b>{live.speed ? fmtEta(job.total_bytes - live.done, live.speed) : "—"}</b></span>
               {/if}
               {#if job.failed_files}<span class="stat err"><b>{job.failed_files}</b> lỗi</span>{/if}
             {/if}
           </div>
 
+          {#if job.sources?.length > 1}
+            {@const all = showAllSources[job.id]}
+            <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+            <div class="sources" onclick={(e) => e.stopPropagation()}>
+              {#each all ? job.sources : job.sources.slice(0, SOURCES_MAX) as src (src.name)}
+                {@const ls = liveSource(job, src)}
+                <div class="src" title={src.name}>
+                  <span class="src-name">{src.total_files > 1 ? "📁" : "📄"} {src.name}</span>
+                  <div class="bar mini {src.failed_files ? 'failed' : ls.pct >= 100 ? 'done' : ''}"><i style="width:{ls.pct}%"></i></div>
+                  <span class="src-num">{src.total_files > 1 ? `${src.done_files}/${src.total_files}` : `${Math.floor(ls.pct)}%`}</span>
+                </div>
+              {/each}
+              {#if job.sources.length > SOURCES_MAX}
+                <button class="ghost more" onclick={() => (showAllSources = { ...showAllSources, [job.id]: !all })}>
+                  {all ? "Thu gọn" : `+ ${job.sources.length - SOURCES_MAX} nguồn khác`}
+                </button>
+              {/if}
+            </div>
+          {/if}
+
           <div class="where">
-            <span class="dest" title={job.dest_root}>📁 {job.dest_root}</span>
+            {#if isDriveDest(job)}
+              <span class="dest" title="Thư mục trên Google Drive">☁ {job.dest_label ?? job.dest_root}</span>
+            {:else}
+              <span class="dest" title={job.dest_root}>📁 {job.dest_root}</span>
+            {/if}
             <span class="acct" title="Tài khoản Google">👤 {job.account}</span>
           </div>
           {#if job.error}<div class={job.status === "active" || job.status === "done" ? "muted" : "warn"} style="font-size:12px">{job.error}</div>{/if}
@@ -145,7 +189,11 @@
           {#if ["active", "paused", "scanning"].includes(job.status)}
             <button class="danger" onclick={() => act(api.cancelJob, job.id)}>Hủy</button>
           {:else}
-            <button class="ghost" onclick={() => revealItemInDir(job.dest_root)} title="Mở thư mục">📂</button>
+            {#if isDriveDest(job)}
+              <button class="ghost" onclick={() => openUrl(driveUrl(job.dest_root))} title="Mở thư mục trên Google Drive">☁</button>
+            {:else}
+              <button class="ghost" onclick={() => revealItemInDir(job.dest_root)} title="Mở thư mục">📂</button>
+            {/if}
             <button class="ghost danger" onclick={() => act(api.removeJob, job.id)} title="Xóa khỏi danh sách">✕</button>
           {/if}
         </div>
@@ -160,7 +208,7 @@
               <div class="bar {f.status}"><i style="width:{f.size ? (got / f.size) * 100 : 100}%"></i></div>
               <span class="muted" style="text-align:right">{fmtBytes(got)} / {fmtBytes(f.size)}</span>
               <span class={f.status === "failed" ? "err" : f.status === "done" ? "ok" : "muted"} title={f.error ?? ""}>
-                {p?.phase === "verifying" ? "Kiểm tra md5" : FILE_STATUS[f.status] ?? f.status}{p?.speed ? ` ${fmtSpeed(p.speed)}` : ""}
+                {p?.phase === "verifying" ? "Kiểm tra md5" : f.status === "downloading" ? kindOf(jobs.find((j) => j.id === f.job_id) ?? {}).run : FILE_STATUS[f.status] ?? f.status}{p?.speed ? ` ${fmtSpeed(p.speed)}` : ""}
               </span>
             </div>
             {#if f.error && f.status === "failed"}
@@ -179,6 +227,7 @@
   .job-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 7px; cursor: pointer; }
   .job-title { display: flex; gap: 8px; align-items: center; min-width: 0; }
   .caret { color: var(--muted); width: 10px; }
+  .kind { color: var(--accent); font-weight: 700; width: 14px; text-align: center; flex: none; }
   .job-title .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .job-title .badge { flex: none; }
 
@@ -188,7 +237,15 @@
   .stats { display: flex; flex-wrap: wrap; gap: 4px 22px; font-size: 13px; font-variant-numeric: tabular-nums; }
   .stat b { font-weight: 600; }
   .stat i { font-style: normal; color: var(--muted); margin-left: 3px; }
-  .stat.speed b { color: var(--accent); }
+  .stat.speed b { color: var(--accent); display: inline-block; min-width: 72px; }
+  .stat.eta b { display: inline-block; min-width: 56px; }
+
+  .sources { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 4px 18px; cursor: default; }
+  .src { display: grid; grid-template-columns: minmax(0, 1fr) 70px 48px; gap: 8px; align-items: center; font-size: 12px; }
+  .src-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+  .src-num { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+  .bar.mini { height: 3px; }
+  .more { justify-self: start; padding: 1px 6px; font-size: 12px; }
 
   .where { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); min-width: 0; }
   .dest { word-break: break-all; line-height: 1.45; }

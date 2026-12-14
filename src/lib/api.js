@@ -20,6 +20,11 @@ export const api = {
 
   createDownloadJob: (email, ids, title, dest) =>
     invoke("create_download_job", { email, ids, title, dest }),
+  createUploadJob: (email, paths, title, dest, destLabel) =>
+    invoke("create_upload_job", { email, paths, title, dest, destLabel }),
+  createCopyJob: (email, ids, title, dest, destLabel) =>
+    invoke("create_copy_job", { email, ids, title, dest, destLabel }),
+  driveCreateFolder: (email, parent, name) => invoke("drive_create_folder", { email, parent, name }),
   listJobs: () => invoke("list_jobs"),
   jobFiles: (jobId) => invoke("job_files", { jobId }),
   pauseJob: (jobId) => invoke("pause_job", { jobId }),

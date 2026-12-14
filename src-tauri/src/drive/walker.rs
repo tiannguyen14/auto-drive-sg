@@ -91,6 +91,8 @@ pub async fn scan(
     email: &str,
     ids: &[String],
     progress: &dyn ScanProgress,
+    // Sao chép Drive→Drive thì Google Docs/Sheets sao chép được, không phải bỏ qua.
+    include_native: bool,
 ) -> AppResult<ScanResult> {
     let mut files = Vec::new();
     let mut skipped = Vec::new();
@@ -108,11 +110,12 @@ pub async fn scan(
         if f.is_folder() {
             let name = names.unique(dir, &sanitize(&f.name));
             queue.push_back((f.id, join(dir, &name)));
-        } else if f.is_google_native() {
+        } else if f.is_google_native() && !include_native {
             skipped.push(join(dir, &f.name));
         } else {
             let name = names.unique(dir, &sanitize(&f.name));
             files.push(NewFile {
+                src: None,
                 drive_id: f.id.clone(),
                 size: f.size_u64() as i64,
                 md5: f.md5_checksum.clone(),

@@ -5,6 +5,7 @@
   import LocalPanel from "./lib/LocalPanel.svelte";
   import QueuePanel from "./lib/QueuePanel.svelte";
   import SettingsDialog from "./lib/SettingsDialog.svelte";
+  import DriveFolderPicker from "./lib/DriveFolderPicker.svelte";
   import UpdateBanner from "./lib/UpdateBanner.svelte";
   import { startUpdateChecks } from "./lib/updater.svelte.js";
 
@@ -17,6 +18,37 @@
   let showSettings = $state(false);
   let busy = $state(false);
   let toast = $state("");
+  let picked = $state([]); // mục chọn trên máy để tải lên
+  let driveLoc = $state(null); // thư mục đang mở bên Drive {id, label}
+  let showCopy = $state(false);
+
+  const pickedBytes = $derived(picked.reduce((a, p) => a + (p.is_dir ? 0 : p.size ?? 0), 0));
+  const canUpload = $derived(email && driveLoc && picked.length > 0 && !busy);
+  const uploadHint = $derived(
+    !picked.length ? "Tick chọn file/thư mục bên Máy tính" : !driveLoc ? "Mở một thư mục bên Drive làm nơi tải lên" : ""
+  );
+
+  const titleOf = (list) => (list.length === 1 ? list[0].name : `${list[0].name} và ${list.length - 1} mục khác`);
+
+  async function startUpload() {
+    busy = true;
+    try {
+      await api.createUploadJob(email, picked.map((p) => p.path), titleOf(picked), driveLoc.id, driveLoc.label);
+      flash("Đã thêm vào hàng chờ tải lên");
+      picked = [];
+    } catch (e) {
+      flash(errText(e));
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function startCopy(dest) {
+    await api.createCopyJob(email, selected.map((s) => s.id), titleOf(selected), dest.id, dest.label);
+    showCopy = false;
+    flash("Đã thêm vào hàng chờ sao chép");
+    selected = [];
+  }
 
   const selBytes = $derived(selected.reduce((a, s) => a + (s.size ?? 0), 0));
   const hasFolder = $derived(selected.some((s) => s.is_folder));
@@ -134,20 +166,28 @@
     </div>
 
     <div class="panes">
-      <LocalPanel bind:path={localPath} bind:volume {selected} />
+      <LocalPanel bind:path={localPath} bind:volume {selected} bind:picked />
 
       <div class="mid">
-        <button class="go primary" disabled={!canStart} onclick={start} title="Tải file đã chọn về thư mục bên trái">
+        <button class="go primary" disabled={!canStart} onclick={start} title="Tải mục chọn bên Drive về thư mục bên trái">
           ←<br />Tải về
+        </button>
+        <button class="go" class:primary={canUpload} disabled={!canUpload} onclick={startUpload} title={uploadHint || "Tải mục chọn trên máy lên thư mục đang mở bên Drive"}>
+          Tải lên<br />→
         </button>
       </div>
 
-      <DrivePanel {email} bind:selected />
+      <DrivePanel {email} bind:selected bind:location={driveLoc} />
     </div>
 
     <div class="actionbar">
-      {#if !selected.length}
-        <span class="muted">Chọn file hoặc folder bên Drive</span>
+      {#if picked.length}
+        <span>
+          Tải lên <b>{picked.length}</b> mục{pickedBytes ? ` (${fmtBytes(pickedBytes)}${picked.some((p) => p.is_dir) ? " + nội dung thư mục" : ""})` : ""}
+          → {#if driveLoc}<b>☁ {driveLoc.label}</b>{:else}<span class="warn">mở một thư mục bên Drive làm nơi đến</span>{/if}
+        </span>
+      {:else if !selected.length}
+        <span class="muted">Chọn file hoặc folder bên Drive để tải về / sao chép, hoặc tick chọn bên Máy tính để tải lên</span>
       {:else if !localPath}
         <span class="muted">Chọn thư mục lưu bên Máy tính</span>
       {:else}
@@ -156,6 +196,11 @@
           → <b>{localPath}</b>
         </span>
       {/if}
+      {#if selected.length && !picked.length}
+        <button class="copy-btn" onclick={() => (showCopy = true)} disabled={busy} title="Sao chép trên máy chủ Google vào Drive của bạn, không cần tải về rồi tải lên lại">
+          ⧉ Sao chép vào Drive của tôi…
+        </button>
+      {/if}
       {#if toast}<span class="toast">{toast}</span>{/if}
     </div>
 
@@ -163,6 +208,17 @@
       <QueuePanel />
     </div>
   </main>
+{/if}
+
+{#if showCopy}
+  <DriveFolderPicker
+    {email}
+    heading="Sao chép vào Drive của tôi"
+    summary={`${selected.length} mục: ${titleOf(selected)}. Google sao chép trực tiếp trên máy chủ, không tốn mạng của bạn.`}
+    confirmLabel="Sao chép vào đây"
+    onpick={startCopy}
+    onclose={() => (showCopy = false)}
+  />
 {/if}
 
 {#if showSettings}
@@ -179,10 +235,11 @@
   .spacer { flex: 1; }
   .setup { background: rgba(242, 201, 76, 0.08); border: 1px solid rgba(242, 201, 76, 0.35); border-radius: var(--radius); padding: 10px 14px; line-height: 1.5; text-align: left; }
   .panes { display: grid; grid-template-columns: 1fr 64px 1fr; gap: 10px; min-height: 0; }
-  .mid { display: grid; place-items: center; }
+  .mid { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 10px; }
   .go { width: 60px; height: 72px; border-radius: 12px; line-height: 1.3; font-size: 12px; }
   .actionbar { display: flex; align-items: center; gap: 12px; padding: 0 4px; min-height: 22px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .toast { margin-left: auto; color: var(--accent); }
+  .copy-btn { flex: none; }
   .queue-wrap { min-height: 0; }
 
   .gate { height: 100%; display: grid; place-items: center; padding: 16px; }

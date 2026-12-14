@@ -53,16 +53,28 @@ fn io_msg(m: &str) -> String {
 
 /// Bộ đếm chia sẻ với vòng báo tiến độ.
 pub struct Live {
-    /// Byte đã nhận (cho thanh tiến độ và tốc độ).
+    /// Byte đã xong của file này (cho thanh tiến độ).
     pub received: AtomicU64,
+    /// Bộ đếm byte đã truyền của cả job, chỉ tăng. Tốc độ tính từ đây nên không tụt về 0 khi chuyển file.
+    pub job_bytes: Arc<AtomicU64>,
     /// Byte đã ghi xuống ổ theo từng đoạn (để lưu vào DB, chạy tiếp được).
     pub chunk_done: std::sync::Mutex<Vec<(i64, Arc<AtomicI64>)>>,
     pub phase: std::sync::Mutex<&'static str>,
 }
 
 impl Live {
-    pub fn new() -> Self {
-        Live { received: AtomicU64::new(0), chunk_done: Default::default(), phase: std::sync::Mutex::new("downloading") }
+    pub fn new(job_bytes: Arc<AtomicU64>) -> Self {
+        Live {
+            received: AtomicU64::new(0),
+            job_bytes,
+            chunk_done: Default::default(),
+            phase: std::sync::Mutex::new("downloading"),
+        }
+    }
+    /// Ghi nhận n byte vừa truyền.
+    pub fn add(&self, n: u64) {
+        self.received.fetch_add(n, Ordering::Relaxed);
+        self.job_bytes.fetch_add(n, Ordering::Relaxed);
     }
     pub fn chunk_snapshot(&self) -> Vec<(i64, i64)> {
         self.chunk_done.lock().unwrap().iter().map(|(i, d)| (*i, d.load(Ordering::Relaxed))).collect()
@@ -296,7 +308,7 @@ async fn fetch_segment(
                     let room = (len - pos - buf.len() as u64) as usize;
                     let take = bytes.len().min(room);
                     buf.extend_from_slice(&bytes[..take]);
-                    live.received.fetch_add(take as u64, Ordering::Relaxed);
+                    live.add(take as u64);
                     if buf.len() >= WRITE_BUF {
                         file.write_all(&buf).await?;
                         pos += buf.len() as u64;
@@ -354,7 +366,7 @@ async fn retry_or_fail(
     }
 }
 
-fn md5_file(path: &Path, cancel: &CancellationToken) -> Result<String, Failure> {
+pub(crate) fn md5_file(path: &Path, cancel: &CancellationToken) -> Result<String, Failure> {
     let mut f = std::fs::File::open(path)?;
     let mut ctx = md5::Context::new();
     let mut buf = vec![0u8; 8 * 1024 * 1024];

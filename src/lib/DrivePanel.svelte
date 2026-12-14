@@ -1,8 +1,8 @@
 <script>
   import { api, fmtBytes, fmtDate, errText } from "./api.js";
 
-  /** @type {{ email: string|null, selected: any[] }} */
-  let { email, selected = $bindable([]) } = $props();
+  /** @type {{ email: string|null, selected: any[], location?: any }} */
+  let { email, selected = $bindable([]), location = $bindable(null) } = $props();
 
   const ROOTS = [
     { id: "root", name: "My Drive" },
@@ -19,6 +19,15 @@
   let lastClicked = -1;
 
   const current = $derived(stack[stack.length - 1]);
+
+  // Thư mục đang mở, dùng làm nơi đến khi tải lên. "Được chia sẻ"/"Shared drives" là danh sách, không phải thư mục.
+  $effect(() => {
+    const c = current;
+    location =
+      c && !c.file && c.id !== "shared" && c.id !== "drives"
+        ? { id: c.id, label: stack.map((s) => s.name.replace(/^🔗 /, "")).join(" › ") }
+        : null;
+  });
 
   // Đổi tài khoản thì quay về My Drive.
   $effect(() => {

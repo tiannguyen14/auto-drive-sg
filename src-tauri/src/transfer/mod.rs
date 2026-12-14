@@ -1,6 +1,10 @@
 //! Hàng chờ tải: lấy file từ DB, chạy song song theo cài đặt, báo tiến độ lên giao diện.
 
+pub mod copier;
 pub mod downloader;
+pub mod local_scan;
+pub mod uploader;
+pub mod xfer;
 
 use crate::db::{Db, NewFile};
 use crate::disk;
@@ -11,8 +15,8 @@ use crate::settings::Settings;
 use crate::system::KeepAwake;
 use downloader::{Ctx, Failure, Live, Outcome};
 use serde::Serialize;
-use std::collections::HashMap;
-use std::sync::atomic::Ordering;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -22,6 +26,7 @@ use tokio_util::sync::CancellationToken;
 struct ActiveFile {
     job_id: i64,
     name: String,
+    source: String,
     size: u64,
     cancel: CancellationToken,
     live: Arc<Live>,
@@ -32,6 +37,8 @@ pub struct FileProgress {
     pub file_id: i64,
     pub job_id: i64,
     pub name: String,
+    /// Mục gốc chứa file (để cộng vào thanh tiến độ của nguồn đó).
+    pub source: String,
     pub size: u64,
     pub received: u64,
     pub speed: u64,
@@ -39,10 +46,21 @@ pub struct FileProgress {
 }
 
 #[derive(Serialize, Clone)]
+pub struct JobSpeed {
+    pub job_id: i64,
+    pub speed: u64,
+}
+
+#[derive(Serialize, Clone)]
 pub struct ProgressEvent {
     pub files: Vec<FileProgress>,
+    /// Tốc độ từng job, đo trên cửa sổ trượt nên không chớp khi chuyển file.
+    pub jobs: Vec<JobSpeed>,
     pub total_speed: u64,
 }
+
+/// Cửa sổ đo tốc độ job.
+const SPEED_WINDOW: Duration = Duration::from_secs(5);
 
 #[derive(Serialize, Clone)]
 struct ScanEvent {
@@ -53,11 +71,15 @@ struct ScanEvent {
 
 pub struct TransferManager {
     app: AppHandle,
-    db: Db,
-    drive: Drive,
+    pub(crate) db: Db,
+    pub(crate) drive: Drive,
+    /// Khóa khi tạo thư mục trên Drive (tránh tạo trùng).
+    pub(crate) dir_lock: tokio::sync::Mutex<()>,
     active: Mutex<HashMap<i64, ActiveFile>>,
     notify: Notify,
     awake: Mutex<Option<KeepAwake>>,
+    /// Bộ đếm byte đã truyền theo job (chỉ tăng).
+    job_bytes: Mutex<HashMap<i64, Arc<AtomicU64>>>,
 }
 
 impl TransferManager {
@@ -69,6 +91,8 @@ impl TransferManager {
             active: Mutex::new(HashMap::new()),
             notify: Notify::new(),
             awake: Mutex::new(None),
+            job_bytes: Mutex::new(HashMap::new()),
+            dir_lock: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -124,12 +148,14 @@ impl TransferManager {
 
     fn spawn_file(self: &Arc<Self>, f: crate::db::FileRow, settings: Settings) {
         let cancel = CancellationToken::new();
-        let live = Arc::new(Live::new());
+        let counter = self.job_bytes.lock().unwrap().entry(f.job_id).or_default().clone();
+        let live = Arc::new(Live::new(counter));
         self.active.lock().unwrap().insert(
             f.id,
             ActiveFile {
                 job_id: f.job_id,
                 name: f.name.clone(),
+                source: crate::db::source_of(&f.rel_path).to_string(),
                 size: f.size as u64,
                 cancel: cancel.clone(),
                 live: live.clone(),
@@ -139,8 +165,17 @@ impl TransferManager {
 
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
-            let result = match me.db.job_account_dest(f.job_id) {
-                Ok((email, dest)) => {
+            let result = match me.db.job_info(f.job_id) {
+                Ok(info) if info.kind == "copy" => {
+                    let x = xfer::XCtx { tm: &me, email: &info.account, dest_root: &info.dest_root, settings: &settings, cancel: &cancel, live: &live };
+                    copier::copy(&x, &f).await
+                }
+                Ok(info) if info.kind == "upload" => {
+                    let x = xfer::XCtx { tm: &me, email: &info.account, dest_root: &info.dest_root, settings: &settings, cancel: &cancel, live: &live };
+                    uploader::upload(&x, &f).await
+                }
+                Ok(info) => {
+                    let (email, dest) = (info.account, info.dest_root);
                     let ctx = Ctx {
                         db: &me.db,
                         drive: &me.drive,
@@ -186,6 +221,7 @@ impl TransferManager {
     async fn ticker(self: Arc<Self>) {
         let mut last: HashMap<i64, (u64, Instant)> = HashMap::new();
         let mut speeds: HashMap<i64, u64> = HashMap::new();
+        let mut samples: HashMap<i64, VecDeque<(Instant, u64)>> = HashMap::new();
         let mut tick = 0u64;
         loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -212,6 +248,7 @@ impl TransferManager {
                         file_id: *id,
                         job_id: a.job_id,
                         name: a.name.clone(),
+                        source: a.source.clone(),
                         size: a.size,
                         received,
                         speed: *speeds.get(id).unwrap_or(&0),
@@ -228,8 +265,35 @@ impl TransferManager {
                 let _ = self.db.set_file_progress(id, received);
                 let _ = self.db.save_chunk_progress(id, &chunks);
             }
-            let total_speed = files.iter().map(|f| f.speed).sum();
-            let _ = self.app.emit("transfer-progress", ProgressEvent { files, total_speed });
+            // Tốc độ job = byte truyền được trong 5 giây gần nhất / thời gian.
+            let now = Instant::now();
+            let counters: Vec<(i64, u64)> = self
+                .job_bytes
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(id, c)| (*id, c.load(Ordering::Relaxed)))
+                .collect();
+            let busy: std::collections::HashSet<i64> = files.iter().map(|f| f.job_id).collect();
+            let mut jobs = Vec::new();
+            for (id, total) in counters {
+                let q = samples.entry(id).or_default();
+                q.push_back((now, total));
+                while q.len() > 2 && now.duration_since(q[0].0) > SPEED_WINDOW {
+                    q.pop_front();
+                }
+                let (t0, b0) = q[0];
+                let dt = now.duration_since(t0).as_secs_f64();
+                let speed = if dt >= 1.0 { ((total - b0) as f64 / dt) as u64 } else { 0 };
+                if speed > 0 || busy.contains(&id) {
+                    jobs.push(JobSpeed { job_id: id, speed });
+                }
+            }
+            // Job đã ngừng hẳn: bỏ bộ đếm cho gọn.
+            self.job_bytes.lock().unwrap().retain(|id, _| busy.contains(id) || jobs.iter().any(|j| j.job_id == *id && j.speed > 0));
+            samples.retain(|id, _| self.job_bytes.lock().unwrap().contains_key(id));
+            let total_speed = jobs.iter().map(|j| j.speed).sum();
+            let _ = self.app.emit("transfer-progress", ProgressEvent { files, jobs, total_speed });
         }
     }
 
@@ -245,7 +309,7 @@ impl TransferManager {
 
     /// Tạo job: quét Drive ở nền, kiểm tra ổ đích, rồi đưa vào hàng chờ.
     pub fn create_job(self: &Arc<Self>, email: String, ids: Vec<String>, title: String, dest: String) -> AppResult<i64> {
-        let job_id = self.db.create_job(&email, &title, &dest)?;
+        let job_id = self.db.create_job("download", &email, &title, &dest, None)?;
         log::info!("job {job_id} tạo: {} mục → {dest}", ids.len());
         self.jobs_changed();
         let me = self.clone();
@@ -267,7 +331,7 @@ impl TransferManager {
                 let _ = self.0.emit("scan-progress", ScanEvent { job_id: self.1, files, folders });
             }
         }
-        let scan = walker::scan(&self.drive, email, ids, &Emit(&self.app, job_id)).await?;
+        let scan = walker::scan(&self.drive, email, ids, &Emit(&self.app, job_id), false).await?;
         let mut notes: Vec<String> = Vec::new();
         if !scan.skipped.is_empty() {
             notes.push(format!(
@@ -313,6 +377,98 @@ impl TransferManager {
                 return Ok(());
             }
         }
+        self.db.set_job_status(job_id, "active", note.as_deref())?;
+        self.db.refresh_job_completion(job_id)?;
+        Ok(())
+    }
+
+    /// Kiểm tra nơi đến trên Drive trước khi tạo job tải lên / sao chép.
+    pub async fn check_drive_dest(&self, email: &str, dest: &str) -> AppResult<bool> {
+        let (can_add, shared) = self.drive.folder_info(email, dest).await?;
+        if !can_add {
+            return Err(crate::error::AppError::Msg(
+                "Tài khoản này không có quyền thêm file vào thư mục đích. Chọn thư mục khác.".into(),
+            ));
+        }
+        Ok(shared)
+    }
+
+    /// Job có nơi đến trên Drive: tải lên (paths = đường dẫn trên máy) hoặc sao chép (ids = id trên Drive).
+    pub fn create_drive_job(
+        self: &Arc<Self>,
+        kind: &'static str,
+        email: String,
+        items: Vec<String>,
+        title: String,
+        dest: String,
+        dest_label: String,
+        dest_shared: bool,
+    ) -> AppResult<i64> {
+        let job_id = self.db.create_job(kind, &email, &title, &dest, Some(&dest_label))?;
+        log::info!("job {job_id} ({kind}) tạo: {} mục → {dest_label}", items.len());
+        self.jobs_changed();
+        let me = self.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = me.prepare_drive_job(job_id, kind, &email, &items, dest_shared).await {
+                log::error!("job {job_id} quét thất bại: {e}");
+                let _ = me.db.set_job_status(job_id, "failed", Some(&e.to_string()));
+            }
+            me.jobs_changed();
+            me.wake();
+        });
+        Ok(job_id)
+    }
+
+    async fn prepare_drive_job(
+        &self,
+        job_id: i64,
+        kind: &str,
+        email: &str,
+        items: &[String],
+        dest_shared: bool,
+    ) -> AppResult<()> {
+        let app = self.app.clone();
+        let emit = move |files: usize, folders: usize| {
+            let _ = app.emit("scan-progress", ScanEvent { job_id, files, folders });
+        };
+        let mut notes = Vec::new();
+        let files = if kind == "upload" {
+            let paths = items.to_vec();
+            let (files, _) = tokio::task::spawn_blocking(move || local_scan::scan(&paths, &emit))
+                .await
+                .map_err(|e| crate::error::AppError::Msg(e.to_string()))??;
+            files
+        } else {
+            struct Emit<F: Fn(usize, usize)>(F);
+            impl<F: Fn(usize, usize) + Send + Sync> ScanProgress for Emit<F> {
+                fn on_progress(&self, files: usize, folders: usize) {
+                    (self.0)(files, folders)
+                }
+            }
+            walker::scan(&self.drive, email, items, &Emit(emit), true).await?.files
+        };
+        if files.is_empty() {
+            notes.push("Không có file nào để chuyển (thư mục trống?)".to_string());
+        }
+        self.db.insert_files(job_id, &files)?;
+
+        // Nơi đến là My Drive thì xem còn đủ chỗ không. Shared drive dùng dung lượng của tổ chức nên bỏ qua.
+        if !dest_shared {
+            let need: u64 = files.iter().map(|f| f.size as u64).sum();
+            if let Some(free) = self.drive.free_space(email).await {
+                if need > free {
+                    let m = format!(
+                        "Drive không đủ chỗ: cần {}, còn trống {}. Dọn Drive rồi bấm Tiếp tục.",
+                        disk::fmt_bytes(need),
+                        disk::fmt_bytes(free)
+                    );
+                    self.db.set_job_files_status(job_id, &["queued"], "paused")?;
+                    self.db.set_job_status(job_id, "paused", Some(&m))?;
+                    return Ok(());
+                }
+            }
+        }
+        let note = if notes.is_empty() { None } else { Some(notes.join(". ")) };
         self.db.set_job_status(job_id, "active", note.as_deref())?;
         self.db.refresh_job_completion(job_id)?;
         Ok(())

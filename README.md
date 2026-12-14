@@ -1,6 +1,6 @@
 # Auto Drive SG
 
-App desktop (Mac + Windows) tải file **gốc** từ Google Drive thẳng về ổ cứng / USB: không bị Drive nén zip, không cắt thành nhiều tệp 2GB, không đi qua thư mục Downloads. Chỉ dùng nội bộ.
+App desktop (Mac + Windows) tải file **gốc** từ Google Drive thẳng về ổ cứng / USB: không bị Drive nén zip, không cắt thành nhiều tệp 2GB, không đi qua thư mục Downloads. Tải thư mục trên máy lên Drive, và sao chép file/folder của người khác vào Drive của mình ngay trên máy chủ Google.
 
 ## Cài đặt (cho người dùng)
 
@@ -21,6 +21,12 @@ Tải trên giao diện web Drive sẽ bị nén zip. App gọi thẳng Google D
 - Tiến độ của từng đoạn lưu trong SQLite. Tắt app, mất mạng hay rút ổ giữa chừng thì lần sau vẫn tải tiếp từ chỗ dở.
 - Ổ APFS/HFS+: file lớn được chia thành nhiều đoạn, mỗi đoạn một kết nối. Ổ NTFS/exFAT/FAT32: mỗi file 1 kết nối (tránh bị hệ điều hành điền số 0), tốc độ lấy từ việc tải nhiều file cùng lúc.
 - Kiểm tra trước khi tải: ổ còn đủ chỗ không, có file nào trên 4GB định ghi vào ổ FAT32 không.
+
+**Tải lên Drive** (tick chọn file/thư mục bên Máy tính, mở thư mục đích bên Drive, bấm **Tải lên →**): mỗi file dùng một phiên tải lên resumable của Google, đẩy từng đoạn 16MB. Đứt mạng hay tắt app thì hỏi Google đã nhận tới đâu rồi đẩy tiếp. Giữ nguyên cấu trúc thư mục và ngày sửa của file, bỏ qua file ẩn/hệ thống (`.DS_Store`, `Thumbs.db`...). Xong thì đối chiếu md5 của Google với file trên máy.
+
+**Sao chép vào Drive của tôi** (chọn file/folder bên Drive, kể cả của người khác, bấm **⧉ Sao chép…**, chọn thư mục đích): dùng `files.copy` nên Google sao chép ngay trên máy chủ, không tải về máy, không tốn mạng. Sao chép được cả Google Docs/Sheets. Giới hạn: chủ file có thể tắt quyền sao chép, và Google cho tối đa 750GB tải lên + sao chép mỗi ngày.
+
+Với cả hai: thư mục cùng tên đã có ở nơi đến thì gộp vào. File trùng tên xử lý theo Cài đặt → "Khi file đã có" (ghi đè khi tải lên = thêm phiên bản mới cho file cũ; ghi đè khi sao chép = bỏ file cũ vào thùng rác).
 
 ## Ai dùng được
 
